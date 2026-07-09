@@ -1442,13 +1442,20 @@ class ServerTests(TestCase):
             settings = _settings(Path(directory), kobo_sync_mode="hybrid")
             initialize_companion_db(settings.companion_db_path)
             device_token = create_device_token(settings.companion_db_path, "Clara")
+            upstream_payload = {
+                "DownloadUrl": (
+                    "https://storeapi.kobo.com/v1/library/content"
+                    "?bookId=official-book&format=KEPUB"
+                )
+            }
 
             with patch(
                 "calibre_kobo_companion.server.proxy_kobo_get",
                 return_value=KoboProxyResponse(
                     status=200,
-                    payload={"DownloadUrl": "https://download.example.test/book.epub"},
-                    headers={},
+                    payload=upstream_payload,
+                    headers={"Content-Type": "application/json"},
+                    body=json.dumps(upstream_payload).encode("utf-8"),
                 ),
             ) as proxy:
                 response = handle_get(
@@ -1466,12 +1473,70 @@ class ServerTests(TestCase):
         self.assertEqual(response.status, 200)
         self.assertEqual(
             response.payload,
-            {"DownloadUrl": "https://download.example.test/book.epub"},
+            {
+                "DownloadUrl": (
+                    f"http://example.test/kobo/{device_token.token}"
+                    "/v1/library/content?bookId=official-book&format=KEPUB"
+                )
+            },
         )
+        self.assertIsNone(response.body)
         proxy.assert_called_once()
         self.assertEqual(proxy.call_args.args[0], "/v1/library/downloadlink")
         self.assertEqual(proxy.call_args.args[1], "bookId=official-book&format=KEPUB")
         self.assertEqual(proxy.call_args.args[2], {"Authorization": "Bearer official-token"})
+
+    def test_hybrid_download_keys_endpoint_is_proxied_without_local_library(self) -> None:
+        with TemporaryDirectory() as directory:
+            settings = _settings(Path(directory), kobo_sync_mode="hybrid")
+            initialize_companion_db(settings.companion_db_path)
+            device_token = create_device_token(settings.companion_db_path, "Clara")
+            payload = {"RevisionIds": ["official-book"]}
+            body = b'{"RevisionIds":["official-book"]}'
+            upstream_payload = {
+                "Keys": [
+                    {
+                        "RevisionId": "official-book",
+                        "Url": (
+                            "https://storeapi.kobo.com/v1/library/downloadlink"
+                            "?bookId=official-book"
+                        ),
+                    }
+                ]
+            }
+
+            with patch(
+                "calibre_kobo_companion.server.proxy_kobo_request",
+                return_value=KoboProxyResponse(
+                    status=200,
+                    payload=upstream_payload,
+                    headers={"Content-Type": "application/json"},
+                    body=json.dumps(upstream_payload).encode("utf-8"),
+                ),
+            ) as proxy:
+                response = handle_post(
+                    f"/kobo/{device_token.token}/v1/library/downloadkeys",
+                    settings,
+                    payload,
+                    {"Authorization": "Bearer official-token"},
+                    body,
+                )
+
+        self.assertEqual(response.status, 200)
+        self.assertEqual(
+            response.payload["Keys"][0]["Url"],
+            (
+                f"http://example.test/kobo/{device_token.token}"
+                "/v1/library/downloadlink?bookId=official-book"
+            ),
+        )
+        self.assertIsNone(response.body)
+        proxy.assert_called_once()
+        self.assertEqual(proxy.call_args.args[0], "POST")
+        self.assertEqual(proxy.call_args.args[1], "/v1/library/downloadkeys")
+        self.assertEqual(proxy.call_args.args[3], {"Authorization": "Bearer official-token"})
+        self.assertEqual(proxy.call_args.kwargs["payload"], payload)
+        self.assertEqual(proxy.call_args.kwargs["body"], body)
 
     def test_download_streams_existing_epub_file(self) -> None:
         with TemporaryDirectory() as directory:

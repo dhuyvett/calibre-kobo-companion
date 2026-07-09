@@ -103,6 +103,7 @@ def handle_get(
                     return fast_stub_response
                 hybrid_response = _hybrid_get_response(
                     settings,
+                    token,
                     resource_path,
                     path,
                     headers,
@@ -183,6 +184,17 @@ def _handle_kobo_mutating_request(
         )
 
     if settings.kobo_sync_mode == "hybrid":
+        if resource_path in _HYBRID_DOWNLOAD_RESOURCE_PATHS:
+            return _hybrid_mutating_proxy_response(
+                method,
+                settings,
+                token,
+                resource_path,
+                path,
+                headers,
+                payload,
+                body,
+            )
         if _is_read_only_library_mutation(resource_path):
             hybrid_response = _hybrid_library_mutation_response(
                 method,
@@ -201,6 +213,7 @@ def _handle_kobo_mutating_request(
         return _hybrid_mutating_proxy_response(
             method,
             settings,
+            token,
             resource_path,
             path,
             headers,
@@ -1076,6 +1089,7 @@ def _hybrid_library_mutation_response(
 
 def _hybrid_get_response(
     settings: Settings,
+    token: str,
     resource_path: str,
     request_path: str,
     headers: Mapping[str, str] | None,
@@ -1110,12 +1124,15 @@ def _hybrid_get_response(
             payload=kobo_response.payload,
             headers=_hybrid_passthrough_headers(kobo_response.headers),
         )
+    if resource_path in _HYBRID_DOWNLOAD_RESOURCE_PATHS:
+        return _rewritten_proxy_response(kobo_response, settings, token)
     return _proxy_response(kobo_response)
 
 
 def _hybrid_mutating_proxy_response(
     method: str,
     settings: Settings,
+    token: str,
     resource_path: str,
     request_path: str,
     headers: Mapping[str, str] | None,
@@ -1152,7 +1169,15 @@ def _hybrid_mutating_proxy_response(
             resource_path,
             _auth_header_presence(headers),
         )
+    if resource_path in _HYBRID_DOWNLOAD_RESOURCE_PATHS:
+        return _rewritten_proxy_response(kobo_response, settings, token)
     return _proxy_response(kobo_response)
+
+
+_HYBRID_DOWNLOAD_RESOURCE_PATHS = {
+    "/v1/library/downloadkeys",
+    "/v1/library/downloadlink",
+}
 
 
 _HYBRID_AUTH_REFRESH_TRIGGER_PATHS = {
@@ -1318,6 +1343,20 @@ def _rewrite_kobo_store_url(value: str, settings: Settings, token: str) -> str:
             parsed.query,
             parsed.fragment,
         )
+    )
+
+
+def _rewritten_proxy_response(
+    kobo_response: KoboProxyResponse,
+    settings: Settings,
+    token: str,
+) -> Response:
+    if kobo_response.status >= 400:
+        return _proxy_response(kobo_response)
+    return Response(
+        _http_status(kobo_response.status),
+        payload=_rewrite_kobo_store_urls(kobo_response.payload, settings, token),
+        headers=_hybrid_passthrough_headers(kobo_response.headers),
     )
 
 
