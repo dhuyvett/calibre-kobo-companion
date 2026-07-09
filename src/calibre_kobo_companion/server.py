@@ -12,7 +12,7 @@ import ssl
 from socketserver import BaseServer
 from dataclasses import dataclass, field
 from typing import Any, Mapping
-from urllib.parse import quote, urlparse
+from urllib.parse import quote, urlparse, urlunparse
 from uuid import uuid4
 
 from .calibre import CalibreBook, CalibreFormat, CalibreLibrary, CalibreLibraryError
@@ -537,6 +537,8 @@ def _patched_initialization_payload(
             "image_url_template": (
                 f"{base_url}/{{ImageId}}/{{Width}}/{{Height}}/false/image.jpg"
             ),
+            "get_download_keys": f"{base_url}/v1/library/downloadkeys",
+            "get_download_link": f"{base_url}/v1/library/downloadlink",
             "library_metadata": f"{base_url}/v1/library/{{Ids}}/metadata",
             "library_sync": f"{base_url}/v1/library/sync",
             "reading_state": f"{base_url}/v1/library/{{Ids}}/state",
@@ -878,11 +880,16 @@ def _hybrid_book_metadata_response(
         return _proxy_response(kobo_response)
 
     if isinstance(kobo_response.payload, list):
-        payload = local_payload + kobo_response.payload
+        official_payload = _rewrite_kobo_store_urls(
+            kobo_response.payload,
+            settings,
+            token,
+        )
+        payload = local_payload + official_payload
     elif local_payload:
         payload = local_payload
     else:
-        payload = kobo_response.payload
+        payload = _rewrite_kobo_store_urls(kobo_response.payload, settings, token)
     return Response(
         _http_status(kobo_response.status),
         payload=payload,
@@ -1278,6 +1285,40 @@ def _split_kobo_ids(value: str) -> list[str]:
         for book_id in (part.strip() for part in value.split(","))
         if book_id
     ]
+
+
+def _rewrite_kobo_store_urls(value: Any, settings: Settings, token: str) -> Any:
+    if isinstance(value, dict):
+        return {
+            key: _rewrite_kobo_store_urls(item, settings, token)
+            for key, item in value.items()
+        }
+    if isinstance(value, list):
+        return [_rewrite_kobo_store_urls(item, settings, token) for item in value]
+    if isinstance(value, str):
+        return _rewrite_kobo_store_url(value, settings, token)
+    return value
+
+
+def _rewrite_kobo_store_url(value: str, settings: Settings, token: str) -> str:
+    parsed = urlparse(value)
+    store = urlparse(settings.kobo_store_api_url)
+    if parsed.scheme not in {"http", "https"}:
+        return value
+    if parsed.netloc.lower() != store.netloc.lower():
+        return value
+
+    base = urlparse(f"{settings.public_base_url}/kobo/{token}")
+    return urlunparse(
+        (
+            base.scheme,
+            base.netloc,
+            f"{base.path.rstrip('/')}{parsed.path}",
+            parsed.params,
+            parsed.query,
+            parsed.fragment,
+        )
+    )
 
 
 def _proxy_response(kobo_response: KoboProxyResponse) -> Response:
