@@ -65,8 +65,18 @@ def convert_epub_to_kepub(
                     capture_output=True,
                     timeout=settings.kepub_conversion_timeout_seconds,
                 )
-            except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
-                raise KepubConversionError("kepubify conversion failed") from exc
+            except subprocess.CalledProcessError as exc:
+                detail = _subprocess_failure_detail(exc)
+                raise KepubConversionError(
+                    f"kepubify conversion failed with exit status {exc.returncode}: {detail}"
+                ) from exc
+            except subprocess.TimeoutExpired as exc:
+                raise KepubConversionError(
+                    "kepubify conversion timed out "
+                    f"after {settings.kepub_conversion_timeout_seconds} seconds"
+                ) from exc
+            except OSError as exc:
+                raise KepubConversionError(f"could not start kepubify: {exc}") from exc
 
             converted_path = _find_converted_kepub(output_dir)
             cache_temp_path = temp_dir / cache_path.name
@@ -155,3 +165,14 @@ def _find_converted_kepub(output_dir: Path) -> Path:
     if len(converted) != 1:
         raise KepubConversionError("kepubify did not produce one output file")
     return converted[0]
+
+
+def _subprocess_failure_detail(error: subprocess.CalledProcessError) -> str:
+    output = error.stderr or error.stdout
+    if isinstance(output, bytes):
+        output = output.decode("utf-8", errors="replace")
+    if output:
+        normalized = " ".join(output.strip().split())
+        if normalized:
+            return normalized[:1_000]
+    return "no output from kepubify"
