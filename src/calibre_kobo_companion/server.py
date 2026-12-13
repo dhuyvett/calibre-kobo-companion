@@ -12,7 +12,7 @@ import ssl
 from socketserver import BaseServer
 from dataclasses import dataclass, field
 from typing import Any, Mapping
-from urllib.parse import quote, urlparse
+from urllib.parse import quote, urlparse, urlunparse
 from uuid import uuid4
 
 from .calibre import CalibreBook, CalibreFormat, CalibreLibrary, CalibreLibraryError
@@ -94,8 +94,16 @@ def handle_get(
             if cover_response is not None:
                 return cover_response
             if settings.kobo_sync_mode == "hybrid":
+                fast_stub_response = _hybrid_fast_stub_response(
+                    "GET",
+                    settings,
+                    resource_path,
+                )
+                if fast_stub_response is not None:
+                    return fast_stub_response
                 hybrid_response = _hybrid_get_response(
                     settings,
+                    token,
                     resource_path,
                     path,
                     headers,
@@ -176,6 +184,17 @@ def _handle_kobo_mutating_request(
         )
 
     if settings.kobo_sync_mode == "hybrid":
+        if resource_path in _HYBRID_DOWNLOAD_RESOURCE_PATHS:
+            return _hybrid_mutating_proxy_response(
+                method,
+                settings,
+                token,
+                resource_path,
+                path,
+                headers,
+                payload,
+                body,
+            )
         if _is_read_only_library_mutation(resource_path):
             hybrid_response = _hybrid_library_mutation_response(
                 method,
@@ -188,9 +207,13 @@ def _handle_kobo_mutating_request(
             )
             if hybrid_response is not None:
                 return hybrid_response
+        fast_stub_response = _hybrid_fast_stub_response(method, settings, resource_path)
+        if fast_stub_response is not None:
+            return fast_stub_response
         return _hybrid_mutating_proxy_response(
             method,
             settings,
+            token,
             resource_path,
             path,
             headers,
@@ -535,6 +558,13 @@ def _patched_initialization_payload(
             "tags": f"{base_url}/v1/library/tags",
         }
     )
+    if settings.kobo_sync_mode == "hybrid":
+        patched_resources.update(
+            {
+                "get_download_keys": f"{base_url}/v1/library/downloadkeys",
+                "get_download_link": f"{base_url}/v1/library/downloadlink",
+            }
+        )
     return {
         "Resources": patched_resources
     }
@@ -868,11 +898,16 @@ def _hybrid_book_metadata_response(
         return _proxy_response(kobo_response)
 
     if isinstance(kobo_response.payload, list):
-        payload = local_payload + kobo_response.payload
+        official_payload = _rewrite_kobo_store_urls(
+            kobo_response.payload,
+            settings,
+            token,
+        )
+        payload = local_payload + official_payload
     elif local_payload:
         payload = local_payload
     else:
-        payload = kobo_response.payload
+        payload = _rewrite_kobo_store_urls(kobo_response.payload, settings, token)
     return Response(
         _http_status(kobo_response.status),
         payload=payload,
@@ -1059,6 +1094,7 @@ def _hybrid_library_mutation_response(
 
 def _hybrid_get_response(
     settings: Settings,
+    token: str,
     resource_path: str,
     request_path: str,
     headers: Mapping[str, str] | None,
@@ -1093,12 +1129,15 @@ def _hybrid_get_response(
             payload=kobo_response.payload,
             headers=_hybrid_passthrough_headers(kobo_response.headers),
         )
+    if resource_path in _HYBRID_DOWNLOAD_RESOURCE_PATHS:
+        return _rewritten_proxy_response(kobo_response, settings, token)
     return _proxy_response(kobo_response)
 
 
 def _hybrid_mutating_proxy_response(
     method: str,
     settings: Settings,
+    token: str,
     resource_path: str,
     request_path: str,
     headers: Mapping[str, str] | None,
@@ -1135,7 +1174,15 @@ def _hybrid_mutating_proxy_response(
             resource_path,
             _auth_header_presence(headers),
         )
+    if resource_path in _HYBRID_DOWNLOAD_RESOURCE_PATHS:
+        return _rewritten_proxy_response(kobo_response, settings, token)
     return _proxy_response(kobo_response)
+
+
+_HYBRID_DOWNLOAD_RESOURCE_PATHS = {
+    "/v1/library/downloadkeys",
+    "/v1/library/downloadlink",
+}
 
 
 _HYBRID_AUTH_REFRESH_TRIGGER_PATHS = {
@@ -1143,6 +1190,55 @@ _HYBRID_AUTH_REFRESH_TRIGGER_PATHS = {
     "/v1/user/loyalty/benefits",
     "/v1/deals",
 }
+
+
+_HYBRID_NONESSENTIAL_GET_PATHS = {
+    "/v1/affiliate",
+    "/v1/assets",
+    "/v1/deals",
+    "/v1/user/loyalty/benefits",
+    "/v1/user/recommendations",
+    "/v1/user/wishlist",
+}
+
+
+_HYBRID_NONESSENTIAL_POST_PATHS = {
+    "/v1/analytics/event",
+    "/v1/analytics/gettests",
+}
+
+
+def _hybrid_fast_stub_response(
+    method: str,
+    settings: Settings,
+    resource_path: str,
+) -> Response | None:
+    if not settings.hybrid_stub_nonessential_kobo:
+        return None
+    if not _is_hybrid_nonessential_request(method, resource_path):
+        return None
+    logger.debug("Stubbing nonessential hybrid Kobo %s %s", method, resource_path)
+    compatibility_response = _compatibility_response(resource_path)
+    if compatibility_response is not None:
+        return compatibility_response
+    return Response(HTTPStatus.OK, payload={})
+
+
+def _is_hybrid_nonessential_request(method: str, resource_path: str) -> bool:
+    if method == "GET":
+        return (
+            resource_path in _HYBRID_NONESSENTIAL_GET_PATHS
+            or (
+                resource_path.startswith("/v1/products/")
+                and resource_path.endswith("/nextread")
+            )
+        )
+    if method == "POST":
+        return (
+            resource_path in _HYBRID_NONESSENTIAL_POST_PATHS
+            or resource_path.startswith("/v1/analytics/")
+        )
+    return False
 
 
 def _compatibility_response(resource_path: str) -> Response | None:
@@ -1219,6 +1315,57 @@ def _split_kobo_ids(value: str) -> list[str]:
         for book_id in (part.strip() for part in value.split(","))
         if book_id
     ]
+
+
+def _rewrite_kobo_store_urls(value: Any, settings: Settings, token: str) -> Any:
+    if isinstance(value, dict):
+        return {
+            key: _rewrite_kobo_store_urls(item, settings, token)
+            for key, item in value.items()
+        }
+    if isinstance(value, list):
+        return [_rewrite_kobo_store_urls(item, settings, token) for item in value]
+    if isinstance(value, str):
+        return _rewrite_kobo_store_url(value, settings, token)
+    return value
+
+
+def _rewrite_kobo_store_url(value: str, settings: Settings, token: str) -> str:
+    try:
+        parsed = urlparse(value)
+    except ValueError:
+        return value
+    store = urlparse(settings.kobo_store_api_url)
+    if parsed.scheme not in {"http", "https"}:
+        return value
+    if parsed.netloc.lower() != store.netloc.lower():
+        return value
+
+    base = urlparse(f"{settings.public_base_url}/kobo/{token}")
+    return urlunparse(
+        (
+            base.scheme,
+            base.netloc,
+            f"{base.path.rstrip('/')}{parsed.path}",
+            parsed.params,
+            parsed.query,
+            parsed.fragment,
+        )
+    )
+
+
+def _rewritten_proxy_response(
+    kobo_response: KoboProxyResponse,
+    settings: Settings,
+    token: str,
+) -> Response:
+    if kobo_response.status >= 400:
+        return _proxy_response(kobo_response)
+    return Response(
+        _http_status(kobo_response.status),
+        payload=_rewrite_kobo_store_urls(kobo_response.payload, settings, token),
+        headers=_hybrid_passthrough_headers(kobo_response.headers),
+    )
 
 
 def _proxy_response(kobo_response: KoboProxyResponse) -> Response:
