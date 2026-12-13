@@ -1326,7 +1326,10 @@ def _rewrite_kobo_store_urls(value: Any, settings: Settings, token: str) -> Any:
 
 
 def _rewrite_kobo_store_url(value: str, settings: Settings, token: str) -> str:
-    parsed = urlparse(value)
+    try:
+        parsed = urlparse(value)
+    except ValueError:
+        return value
     store = urlparse(settings.kobo_store_api_url)
     if parsed.scheme not in {"http", "https"}:
         return value

@@ -1412,6 +1412,7 @@ class ServerTests(TestCase):
                                 }
                             ],
                             "PreviewUrl": "https://www.kobo.com/preview",
+                            "Description": "https://[draft",
                         }
                     ],
                     headers={},
@@ -1428,6 +1429,7 @@ class ServerTests(TestCase):
 
         self.assertEqual(response.status, 200)
         metadata = response.payload[0]
+        self.assertEqual(metadata["Description"], "https://[draft")
         self.assertEqual(
             metadata["DownloadUrls"][0]["Url"],
             (
