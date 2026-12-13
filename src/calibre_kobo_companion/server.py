@@ -550,8 +550,6 @@ def _patched_initialization_payload(
             "image_url_template": (
                 f"{base_url}/{{ImageId}}/{{Width}}/{{Height}}/false/image.jpg"
             ),
-            "get_download_keys": f"{base_url}/v1/library/downloadkeys",
-            "get_download_link": f"{base_url}/v1/library/downloadlink",
             "library_metadata": f"{base_url}/v1/library/{{Ids}}/metadata",
             "library_sync": f"{base_url}/v1/library/sync",
             "reading_state": f"{base_url}/v1/library/{{Ids}}/state",
@@ -560,6 +558,13 @@ def _patched_initialization_payload(
             "tags": f"{base_url}/v1/library/tags",
         }
     )
+    if settings.kobo_sync_mode == "hybrid":
+        patched_resources.update(
+            {
+                "get_download_keys": f"{base_url}/v1/library/downloadkeys",
+                "get_download_link": f"{base_url}/v1/library/downloadlink",
+            }
+        )
     return {
         "Resources": patched_resources
     }

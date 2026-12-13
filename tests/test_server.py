@@ -159,11 +159,11 @@ class ServerTests(TestCase):
         )
         self.assertEqual(
             resources["get_download_keys"],
-            f"http://example.test/kobo/{device_token.token}/v1/library/downloadkeys",
+            "https://storeapi.kobo.com/v1/library/downloadkeys",
         )
         self.assertEqual(
             resources["get_download_link"],
-            f"http://example.test/kobo/{device_token.token}/v1/library/downloadlink",
+            "https://storeapi.kobo.com/v1/library/downloadlink",
         )
 
     def test_hybrid_initialization_preserves_official_api_token(self) -> None:
@@ -207,6 +207,10 @@ class ServerTests(TestCase):
         self.assertEqual(
             resources["get_download_link"],
             f"http://example.test/kobo/{device_token.token}/v1/library/downloadlink",
+        )
+        self.assertEqual(
+            resources["get_download_keys"],
+            f"http://example.test/kobo/{device_token.token}/v1/library/downloadkeys",
         )
         self.assertEqual(
             resources["user_profile"],
